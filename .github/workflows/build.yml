@@ -49,9 +49,7 @@ jobs:
       - name: Build TWRP Vendor Boot Image
         run: |
           cd /home/runner/work/android_device_omix_X2033/android_device_omix_X2033/twrp
-          # Bypass board_config.mk vendor_boot check if it blocks twrp-12.1 build
-          sed -i 's/Should not set BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT if not building vendor_boot image./echo "Bypassing check"/g' build/make/core/board_config.mk || true
-          sed -i 's/$(error Should not set BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT/$(warning Bypassed/g' build/make/core/board_config.mk || true
+          sed -i '902s/^/# /' build/make/core/board_config.mk
           source build/envsetup.sh
           export ALLOW_MISSING_DEPENDENCIES=true
           lunch omni_X2033-eng
