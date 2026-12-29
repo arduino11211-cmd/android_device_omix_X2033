@@ -50,14 +50,15 @@ jobs:
         run: |
           cd /home/runner/work/android_device_omix_X2033/android_device_omix_X2033/twrp
           sed -i '902s/^/# /' build/make/core/board_config.mk
+          sed -i '/^BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE/a BUILDING_VENDOR_BOOT_IMAGE := true' device/omix/X2033/BoardConfig.mk
           source build/envsetup.sh
           export ALLOW_MISSING_DEPENDENCIES=true
           lunch omni_X2033-eng
-          mka vendorbootimage
-          ls -la out/target/product/X2033/
+          mka vendorbootimage || mka recoveryimage
+          ls -lh out/target/product/X2033/*.img
 
       - name: Upload Vendor Boot Image
         uses: actions/upload-artifact@v4
         with:
-          name: TWRP-X2033-vendor_boot
-          path: /home/runner/work/android_device_omix_X2033/android_device_omix_X2033/twrp/out/target/product/X2033/vendor_boot.img
+          name: TWRP-X2033-images
+          path: /home/runner/work/android_device_omix_X2033/android_device_omix_X2033/twrp/out/target/product/X2033/*.img
