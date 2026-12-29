@@ -50,6 +50,7 @@ jobs:
         run: |
           cd /home/runner/work/android_device_omix_X2033/android_device_omix_X2033/twrp
           sed -i '902s/^/# /' build/make/core/board_config.mk
+          grep -rl "rsync -a --exclude=sdcard" build/ | xargs -r sed -i 's/rsync -a --exclude=sdcard/rsync -a --exclude=sdcard --exclude=vendor/g'
           source build/envsetup.sh
           export ALLOW_MISSING_DEPENDENCIES=true
           export SKIP_ABI_CHECKS=true
