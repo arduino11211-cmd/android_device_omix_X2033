@@ -25,6 +25,18 @@ TARGET_BOARD_PLATFORM := mt6789
 
 # A/B & Vendor Boot (TWRP icin zorunlu)
 AB_OTA_UPDATER := true
+AB_OTA_PARTITIONS += \
+    boot \
+    vendor_boot \
+    system \
+    system_ext \
+    vendor \
+    product \
+    vendor_dlkm \
+    odm_dlkm \
+    vbmeta_system \
+    vbmeta_vendor
+
 BOARD_BUILD_VENDOR_BOOT_IMAGE := true
 BOARD_BOOT_HEADER_VERSION := 4
 BOARD_BOOTIMG_HEADER_VERSION := 4
