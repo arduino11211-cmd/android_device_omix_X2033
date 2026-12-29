@@ -51,6 +51,7 @@ jobs:
           cd /home/runner/work/android_device_omix_X2033/android_device_omix_X2033/twrp
           sed -i '902s/^/# /' build/make/core/board_config.mk
           sed -i 's/BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT := true/# BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT := true/g' device/omix/X2033/BoardConfig.mk
+          sed -i 's/BOARD_INCLUDE_RECOVERY_RAMDISK_IN_VENDOR_BOOT := true/# BOARD_INCLUDE_RECOVERY_RAMDISK_IN_VENDOR_BOOT := true/g' device/omix/X2033/BoardConfig.mk
           sed -i 's/TARGET_NO_RECOVERY := true/TARGET_NO_RECOVERY := false/g' device/omix/X2033/BoardConfig.mk
           source build/envsetup.sh
           export ALLOW_MISSING_DEPENDENCIES=true
