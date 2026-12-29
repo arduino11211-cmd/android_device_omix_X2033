@@ -55,8 +55,8 @@ BOARD_HAS_LARGE_FILESYSTEM := true
 TARGET_USERIMAGES_USE_EXT4 := true
 TARGET_USERIMAGES_USE_F2FS := true
 
-# Kernel
-TARGET_PREBUILT_KERNEL := $(DEVICE_PATH)/prebuilt/kernel
+# Kernel (vendor_boot.img kernel icermez)
+TARGET_NO_KERNEL := true
 BOARD_KERNEL_CMDLINE := bootopt=64S3,32N2,64N2
 
 # Recovery
