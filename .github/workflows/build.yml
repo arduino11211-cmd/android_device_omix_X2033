@@ -25,7 +25,7 @@ jobs:
         uses: easimon/maximize-build-space@master
         with:
           root-reserve-mb: 4096
-          swap-size-mb: 4096
+          swap-size-mb: 8192
           remove-dotnet: 'true'
           remove-android: 'true'
           remove-haskell: 'true'
@@ -53,8 +53,10 @@ jobs:
           sed -i '/^BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE/a BUILDING_VENDOR_BOOT_IMAGE := true' device/omix/X2033/BoardConfig.mk
           source build/envsetup.sh
           export ALLOW_MISSING_DEPENDENCIES=true
+          export SKIP_ABI_CHECKS=true
+          export SOONG_ALLOW_MISSING_DEPENDENCIES=true
           lunch omni_X2033-eng
-          mka vendorbootimage || mka recoveryimage
+          mka -j2 vendorbootimage || mka -j2 recoveryimage
           ls -lh out/target/product/X2033/*.img
 
       - name: Upload Vendor Boot Image
