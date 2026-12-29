@@ -26,8 +26,8 @@ jobs:
 
       - name: Setup Git & Repo
         run: |
-          git config --global user.name "yunus21321212"
-          git config --global user.email "yunus@users.noreply.github.com"
+          git config --global user.name "arduino11211-cmd"
+          git config --global user.email "arduino11211-cmd@users.noreply.github.com"
           curl https://storage.googleapis.com/git-repo-downloads/repo > /usr/local/bin/repo
           chmod a+x /usr/local/bin/repo
 
@@ -40,7 +40,7 @@ jobs:
 
       - name: Clone Device Tree
         run: |
-          git clone https://github.com/yunus21321212/android_device_omix_X2033.git ~/twrp/device/omix/X2033
+          git clone https://github.com/arduino11211-cmd/android_device_omix_X2033.git ~/twrp/device/omix/X2033
 
       - name: Build TWRP Vendor Boot Image
         run: |
