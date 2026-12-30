@@ -18,7 +18,7 @@ jobs:
         run: |
           git config --global user.name "arduino11211-cmd"
           git config --global user.email "arduino11211-cmd@users.noreply.github.com"
-          curl https://storage.googleapis.com/git-repo-downloads/repo > /usr/local/bin/repo
+          curl -fL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
           chmod a+x /usr/local/bin/repo
 
       - name: Maximize build space
@@ -42,25 +42,24 @@ jobs:
         run: |
           git clone https://github.com/arduino11211-cmd/android_device_omix_X2033.git /home/runner/work/android_device_omix_X2033/android_device_omix_X2033/twrp/device/omix/X2033
           mkdir -p /home/runner/work/android_device_omix_X2033/android_device_omix_X2033/stock
-          curl -L -o /home/runner/work/android_device_omix_X2033/android_device_omix_X2033/stock/vendor_boot.img \
+          curl -fL -o /home/runner/work/android_device_omix_X2033/android_device_omix_X2033/stock/vendor_boot.img \
             https://github.com/arduino11211-cmd/android_device_omix_X2033/releases/download/1/vendor_boot.img
           cd /home/runner/work/android_device_omix_X2033/android_device_omix_X2033/twrp
-          mkdir -p stock_unpacked device/omix/X2033/prebuilt
+          mkdir -p stock_unpacked device/omix/X2033/prebuilt_dtb
           python3 system/tools/mkbootimg/unpack_bootimg.py \
             --boot_img /home/runner/work/android_device_omix_X2033/android_device_omix_X2033/stock/vendor_boot.img \
             --out stock_unpacked
           ls -lh stock_unpacked/
-          cp stock_unpacked/dtb device/omix/X2033/prebuilt/dtb
-          ls -lh device/omix/X2033/prebuilt/dtb
+          test -s stock_unpacked/dtb || { echo "HATA: stock_unpacked/dtb bos veya olusmadi!"; exit 1; }
+          cp stock_unpacked/dtb device/omix/X2033/prebuilt_dtb/dtb.dtb
+          ls -lh device/omix/X2033/prebuilt_dtb/dtb.dtb
 
       - name: Build TWRP Vendor Boot Image
         run: |
           cd /home/runner/work/android_device_omix_X2033/android_device_omix_X2033/twrp
           sed -i '902s/^/# /' build/make/core/board_config.mk
           grep -rl "rsync -a --exclude=sdcard" build/ | xargs -r sed -i 's/rsync -a --exclude=sdcard/rsync -a --exclude=sdcard --exclude=vendor/g'
-          echo "" >> device/omix/X2033/BoardConfig.mk
-          echo "BOARD_PREBUILT_DTBIMAGE_DIR := device/omix/X2033/prebuilt" >> device/omix/X2033/BoardConfig.mk
-          echo "BOARD_MKBOOTIMG_ARGS += --dtb device/omix/X2033/prebuilt/dtb" >> device/omix/X2033/BoardConfig.mk
+          printf '\nBOARD_INCLUDE_DTB_IN_BOOTIMG := true\nBOARD_PREBUILT_DTBIMAGE_DIR := device/omix/X2033/prebuilt_dtb\n' >> device/omix/X2033/BoardConfig.mk
           source build/envsetup.sh
           export ALLOW_MISSING_DEPENDENCIES=true
           export SKIP_ABI_CHECKS=true
