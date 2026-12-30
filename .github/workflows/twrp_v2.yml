@@ -5,7 +5,8 @@ on:
 
 jobs:
   rebuild:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       actions: read
       contents: read
@@ -16,16 +17,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y lz4 cpio file
-          mkdir -p stock twrp_dl stock_out twrp_out work out
+          mkdir -p stock twrp_dl stock_out twrp_out work out final_out
           curl -fL -o stock/vendor_boot.img \
             https://github.com/arduino11211-cmd/android_device_omix_X2033/releases/download/1/vendor_boot.img
           gh run download 52777518284 -R "${GITHUB_REPOSITORY}" -n TWRP-X2033-vendor_boot -D twrp_dl
+          test -s stock/vendor_boot.img || { echo "HATA: stock/vendor_boot.img bos veya indirilemedi!"; exit 1; }
+          test -s twrp_dl/vendor_boot.img || { echo "HATA: twrp_dl/vendor_boot.img bos veya indirilemedi!"; exit 1; }
+          ls -lh stock/vendor_boot.img twrp_dl/vendor_boot.img
           git clone --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg
 
       - name: Detect stock format and rebuild TWRP
         run: |
           python3 mkbootimg/unpack_bootimg.py --boot_img stock/vendor_boot.img --out stock_out
           python3 mkbootimg/unpack_bootimg.py --boot_img twrp_dl/vendor_boot.img --out twrp_out
+          test -s stock_out/dtb || { echo "HATA: stock_out/dtb bulunamadi veya bos!"; exit 1; }
 
           cat << 'EOF' > repack_v2.py
           import glob, os, shutil, struct, subprocess, sys
@@ -35,7 +40,7 @@ jobs:
 
           def detect_fmt(path):
               with open(path, "rb") as f:
-                  head = f.read(6)
+                  head = f.read(8)
               if head[:4] == b"\x02\x21\x4c\x18":
                   return "lz4_legacy"
               if head[:4] == b"\x04\x22\x4d\x18":
@@ -44,7 +49,7 @@ jobs:
                   return "gzip"
               if head[:6] in (b"070701", b"070702"):
                   return "cpio"
-              return "unknown"
+              return f"unknown:{head.hex()}"
 
           def decompress_to_cpio(src, dst):
               fmt = detect_fmt(src)
@@ -65,7 +70,7 @@ jobs:
               print(f"  Sikistirma: {src} -> {dst} ({fmt})")
               if fmt == "lz4_legacy":
                   with open(dst, "wb") as out_f:
-                      res = subprocess.run(["lz4", "-l", "-12", "--favor-decSpeed", "-c", src], stdout=out_f)
+                      res = subprocess.run(["lz4", "-l", "-9", "-c", src], stdout=out_f)
                   if res.returncode != 0:
                       with open(dst, "wb") as out_f:
                           subprocess.run(["lz4", "-l", "-c", src], stdout=out_f, check=True)
@@ -95,6 +100,8 @@ jobs:
           os.makedirs("work", exist_ok=True)
           with open("stock/vendor_boot.img", "rb") as f:
               raw = f.read(2128)
+          if len(raw) < 2128:
+              sys.exit(f"HATA: Stok header cok kisa ({len(raw)} bayt)")
 
           magic, ver, page_size, k_addr, r_addr, vr_size, cmdline_b, tags_addr, name_b, hdr_size, dtb_size, dtb_addr = struct.unpack(
               "<8sIIIII2048sI16sIIQ", raw[:2112]
@@ -105,6 +112,9 @@ jobs:
           cmdline = cmdline_b.split(b"\x00", 1)[0].decode("utf-8", "ignore")
           board = name_b.split(b"\x00", 1)[0].decode("utf-8", "ignore")
           tbl_size, tbl_num, tbl_esz, bc_size = struct.unpack("<IIII", raw[2112:2128])
+          if tbl_num > 0 and tbl_esz < 108:
+              sys.exit(f"HATA: Beklenmeyen ramdisk table entry boyutu ({tbl_esz})")
+
           vr_base = align(hdr_size, page_size)
           tbl_off = vr_base + align(vr_size, page_size) + align(dtb_size, page_size)
 
@@ -194,10 +204,10 @@ jobs:
                   ["sudo", "sh", "-c", f"cd work/merged_root && cpio -idm --no-absolute-filenames < ../{t_name}"],
                   check=True
               )
-              for rel in ("lib/modules", "vendor/lib/modules", "first_stage_ramdisk"):
+              for rel in ("lib/modules", "vendor/lib/modules", "lib/firmware", "first_stage_ramdisk"):
                   src_dir = os.path.join("work/stock_root", rel)
                   dst_dir = os.path.join("work/merged_root", rel)
-                  if os.path.isdir(src_dir):
+                  if subprocess.run(["sudo", "test", "-d", src_dir]).returncode == 0:
                       print(f"  Stok klasoru korunuyor: {rel}")
                       subprocess.run(["sudo", "rm", "-rf", dst_dir], check=True)
                       subprocess.run(["sudo", "mkdir", "-p", os.path.dirname(dst_dir)], check=True)
@@ -205,7 +215,7 @@ jobs:
               merged_cpio = "work/merged.cpio"
               with open(merged_cpio, "wb") as out_f:
                   subprocess.run(
-                      ["sudo", "sh", "-c", "cd work/merged_root && find . -mindepth 1 -printf '%P\\n' | sort | cpio -o -H newc"],
+                      ["sudo", "sh", "-c", "cd work/merged_root && find . -mindepth 1 -printf '%P\\0' | LC_ALL=C sort -z | cpio -0 -o -H newc"],
                       stdout=out_f, check=True
                   )
               new_frag = "work/merged_repacked.bin"
@@ -255,6 +265,11 @@ jobs:
           print(f"BASARILI ({mode}): out/vendor_boot.img = {sz} bayt ({sz/1048576:.2f} MB)")
           if sz > 67108864:
               sys.exit("HATA: Dosya 64 MB sinirini asti!")
+          print("\n=== YENI VENDOR_BOOT KONTROLU ===")
+          subprocess.run(
+              ["python3", "mkbootimg/unpack_bootimg.py", "--boot_img", "out/vendor_boot.img", "--out", "final_out"],
+              check=True
+          )
           EOF
 
           python3 repack_v2.py
