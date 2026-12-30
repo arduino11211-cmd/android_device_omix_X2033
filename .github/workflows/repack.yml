@@ -1,0 +1,132 @@
+name: Repack TWRP Vendor Boot (1 min)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  repack:
+    runs-on: ubuntu-22.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Download Stock & Built TWRP vendor_boot.img
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p stock twrp_dl stock_out twrp_out out
+          curl -fL -o stock/vendor_boot.img \
+            https://github.com/arduino11211-cmd/android_device_omix_X2033/releases/download/1/vendor_boot.img
+          gh run download 52777518284 -R "${GITHUB_REPOSITORY}" -n TWRP-X2033-vendor_boot -D twrp_dl
+          test -s stock/vendor_boot.img
+          test -s twrp_dl/vendor_boot.img
+          ls -lh stock/vendor_boot.img twrp_dl/vendor_boot.img
+
+      - name: Inspect Headers & Repack with Stock Modules
+        run: |
+          git clone --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg
+          echo "=== STOCK HEADER ==="
+          python3 mkbootimg/unpack_bootimg.py --boot_img stock/vendor_boot.img --out stock_out
+          ls -lh stock_out/
+          echo "=== TWRP HEADER ==="
+          python3 mkbootimg/unpack_bootimg.py --boot_img twrp_dl/vendor_boot.img --out twrp_out
+          ls -lh twrp_out/
+
+          cat << 'EOF' > repack.py
+          import glob, os, struct, subprocess, sys
+
+          def align(n, p):
+              return ((n + p - 1) // p) * p
+
+          with open("stock/vendor_boot.img", "rb") as f:
+              raw = f.read(2128)
+
+          magic, ver, page_size, k_addr, r_addr, vr_size, cmdline_b, tags_addr, name_b, hdr_size, dtb_size, dtb_addr = struct.unpack(
+              "<8sIIIII2048sI16sIIQ", raw[:2112]
+          )
+          if magic != b"VNDRBOOT":
+              sys.exit(f"HATA: Gecersiz magic: {magic}")
+
+          cmdline = cmdline_b.split(b"\x00", 1)[0].decode("utf-8", "ignore")
+          board = name_b.split(b"\x00", 1)[0].decode("utf-8", "ignore")
+          print(f"STOCK: ver={ver}, page_size={page_size}, k={hex(k_addr)}, r={hex(r_addr)}, tags={hex(tags_addr)}, dtb={hex(dtb_addr)}, hdr={hdr_size}, dtb_size={dtb_size}, board='{board}'")
+          print(f"STOCK cmdline: {cmdline}")
+
+          if ver != 4:
+              sys.exit(f"UYARI: Stok vendor_boot header version {ver} (v4 degil). Header logunu paylas, ona gore paketleyelim.")
+
+          tbl_size, tbl_num, tbl_esz, bc_size = struct.unpack("<IIII", raw[2112:2128])
+          tbl_off = align(hdr_size, page_size) + align(vr_size, page_size) + align(dtb_size, page_size)
+
+          TYPES = {0: "NONE", 1: "PLATFORM", 2: "RECOVERY", 3: "DLKM"}
+          cmd = [
+              "python3", "mkbootimg/mkbootimg.py",
+              "--header_version", "4",
+              "--base", "0",
+              "--pagesize", str(page_size),
+              "--kernel_offset", hex(k_addr),
+              "--ramdisk_offset", hex(r_addr),
+              "--tags_offset", hex(tags_addr),
+              "--dtb_offset", hex(dtb_addr),
+              f"--vendor_cmdline={cmdline}",
+              "--dtb", "stock_out/dtb",
+          ]
+          if board:
+              cmd.append(f"--board={board}")
+          if bc_size > 0 and os.path.isfile("stock_out/bootconfig"):
+              cmd.extend(["--vendor_bootconfig", "stock_out/bootconfig"])
+
+          with open("stock/vendor_boot.img", "rb") as f:
+              f.seek(tbl_off)
+              for i in range(tbl_num):
+                  ent = f.read(tbl_esz)
+                  esize, eoff, etype, ename_b = struct.unpack("<III32s", ent[:44])
+                  bids = struct.unpack("<16I", ent[44:108])
+                  ename = ename_b.split(b"\x00", 1)[0].decode("utf-8", "ignore")
+                  print(f"STOCK fragment[{i}]: size={esize}, type={TYPES.get(etype, etype)}, name='{ename}'")
+                  if etype == 2:
+                      print("  -> Eski RECOVERY fragmenti atlandi, TWRP eklenecek.")
+                      continue
+                  if etype not in TYPES:
+                      sys.exit(f"HATA: Bilinmeyen ramdisk tipi: {etype}")
+                  p = os.path.join("stock_out", f"vendor_ramdisk{i:02d}")
+                  if not os.path.exists(p) and tbl_num == 1:
+                      p = os.path.join("stock_out", "vendor_ramdisk")
+                  if not os.path.isfile(p):
+                      sys.exit(f"HATA: {p} bulunamadi!")
+                  cmd.extend(["--ramdisk_type", TYPES[etype], f"--ramdisk_name={ename}"])
+                  for b_i, b_v in enumerate(bids):
+                      if b_v != 0:
+                          cmd.extend([f"--board_id{b_i}", hex(b_v)])
+                  cmd.extend(["--vendor_ramdisk_fragment", p])
+
+          twrp_frags = sorted(
+              glob.glob("twrp_out/vendor_ramdisk*"),
+              key=lambda x: os.path.getsize(x),
+              reverse=True,
+          )
+          if not twrp_frags:
+              sys.exit("HATA: twrp_out icinde vendor_ramdisk bulunamadi!")
+          twrp_rec = twrp_frags[0]
+          print(f"TWRP recovery fragment secildi: {twrp_rec} ({os.path.getsize(twrp_rec)} bayt)")
+
+          cmd.extend([
+              "--ramdisk_type", "RECOVERY",
+              "--ramdisk_name=recovery",
+              "--vendor_ramdisk_fragment", twrp_rec,
+              "--vendor_boot", "out/vendor_boot.img",
+          ])
+          print("KOMUT:", " ".join(cmd))
+          subprocess.run(cmd, check=True)
+          EOF
+
+          python3 repack.py
+          SZ=$(stat -c %s out/vendor_boot.img)
+          echo "Repack vendor_boot.img boyutu: $SZ bayt"
+          test "$SZ" -le 67108864 || { echo "HATA: 64 MB sinirini asti!"; exit 1; }
+
+      - name: Upload Repacked Vendor Boot
+        uses: actions/upload-artifact@v4
+        with:
+          name: TWRP-X2033-vendor_boot-repacked
+          path: out/vendor_boot.img
