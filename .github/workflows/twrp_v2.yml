@@ -1,0 +1,266 @@
+name: Rebuild TWRP vendor_boot v2
+
+on:
+  workflow_dispatch:
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-22.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Install tools and download images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lz4 cpio file
+          mkdir -p stock twrp_dl stock_out twrp_out work out
+          curl -fL -o stock/vendor_boot.img \
+            https://github.com/arduino11211-cmd/android_device_omix_X2033/releases/download/1/vendor_boot.img
+          gh run download 52777518284 -R "${GITHUB_REPOSITORY}" -n TWRP-X2033-vendor_boot -D twrp_dl
+          git clone --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg
+
+      - name: Detect stock format and rebuild TWRP
+        run: |
+          python3 mkbootimg/unpack_bootimg.py --boot_img stock/vendor_boot.img --out stock_out
+          python3 mkbootimg/unpack_bootimg.py --boot_img twrp_dl/vendor_boot.img --out twrp_out
+
+          cat << 'EOF' > repack_v2.py
+          import glob, os, shutil, struct, subprocess, sys
+
+          def align(n, p):
+              return ((n + p - 1) // p) * p
+
+          def detect_fmt(path):
+              with open(path, "rb") as f:
+                  head = f.read(6)
+              if head[:4] == b"\x02\x21\x4c\x18":
+                  return "lz4_legacy"
+              if head[:4] == b"\x04\x22\x4d\x18":
+                  return "lz4_frame"
+              if head[:2] == b"\x1f\x8b":
+                  return "gzip"
+              if head[:6] in (b"070701", b"070702"):
+                  return "cpio"
+              return "unknown"
+
+          def decompress_to_cpio(src, dst):
+              fmt = detect_fmt(src)
+              print(f"  Format: {src} -> {fmt}")
+              if fmt in ("lz4_legacy", "lz4_frame"):
+                  with open(dst, "wb") as out_f:
+                      subprocess.run(["lz4", "-dc", src], stdout=out_f, check=True)
+              elif fmt == "gzip":
+                  with open(dst, "wb") as out_f:
+                      subprocess.run(["gzip", "-dc", src], stdout=out_f, check=True)
+              elif fmt == "cpio":
+                  shutil.copyfile(src, dst)
+              else:
+                  sys.exit(f"HATA: Desteklenmeyen format: {src} ({fmt})")
+              return fmt
+
+          def compress_from_cpio(src, dst, fmt):
+              print(f"  Sikistirma: {src} -> {dst} ({fmt})")
+              if fmt == "lz4_legacy":
+                  with open(dst, "wb") as out_f:
+                      res = subprocess.run(["lz4", "-l", "-12", "--favor-decSpeed", "-c", src], stdout=out_f)
+                  if res.returncode != 0:
+                      with open(dst, "wb") as out_f:
+                          subprocess.run(["lz4", "-l", "-c", src], stdout=out_f, check=True)
+              elif fmt == "lz4_frame":
+                  with open(dst, "wb") as out_f:
+                      subprocess.run(["lz4", "-9", "-c", src], stdout=out_f, check=True)
+              elif fmt == "gzip":
+                  with open(dst, "wb") as out_f:
+                      subprocess.run(["gzip", "-9", "-c", src], stdout=out_f, check=True)
+              elif fmt == "cpio":
+                  shutil.copyfile(src, dst)
+              else:
+                  sys.exit(f"HATA: Bilinmeyen cikti formati: {fmt}")
+
+          def list_cpio(cpio_path):
+              with open(cpio_path, "rb") as in_f:
+                  res = subprocess.run(["cpio", "-it"], stdin=in_f, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+              return res.stdout.decode("utf-8", "ignore").splitlines()
+
+          def has_recovery_binary(files):
+              for line in files:
+                  norm = line.lstrip("./")
+                  if norm in ("system/bin/recovery", "sbin/recovery", "recovery"):
+                      return True
+              return False
+
+          os.makedirs("work", exist_ok=True)
+          with open("stock/vendor_boot.img", "rb") as f:
+              raw = f.read(2128)
+
+          magic, ver, page_size, k_addr, r_addr, vr_size, cmdline_b, tags_addr, name_b, hdr_size, dtb_size, dtb_addr = struct.unpack(
+              "<8sIIIII2048sI16sIIQ", raw[:2112]
+          )
+          if magic != b"VNDRBOOT" or ver != 4:
+              sys.exit(f"HATA: Beklenmeyen stok header (magic={magic}, ver={ver})")
+
+          cmdline = cmdline_b.split(b"\x00", 1)[0].decode("utf-8", "ignore")
+          board = name_b.split(b"\x00", 1)[0].decode("utf-8", "ignore")
+          tbl_size, tbl_num, tbl_esz, bc_size = struct.unpack("<IIII", raw[2112:2128])
+          vr_base = align(hdr_size, page_size)
+          tbl_off = vr_base + align(vr_size, page_size) + align(dtb_size, page_size)
+
+          print(f"STOCK: ver={ver}, page_size={page_size}, hdr={hdr_size}, tbl_num={tbl_num}, dtb_size={dtb_size}, bc_size={bc_size}")
+          print(f"STOCK cmdline: {cmdline}")
+
+          TYPES = {0: "NONE", 1: "PLATFORM", 2: "RECOVERY", 3: "DLKM"}
+          fragments = []
+          with open("stock/vendor_boot.img", "rb") as f:
+              if tbl_num > 0:
+                  for i in range(tbl_num):
+                      f.seek(tbl_off + i * tbl_esz)
+                      ent = f.read(tbl_esz)
+                      esize, eoff, etype, ename_b = struct.unpack("<III32s", ent[:44])
+                      bids = struct.unpack("<16I", ent[44:108])
+                      ename = ename_b.split(b"\x00", 1)[0].decode("utf-8", "ignore")
+                      frag_path = f"work/stock_frag_{i:02d}.bin"
+                      f.seek(vr_base + eoff)
+                      with open(frag_path, "wb") as out_f:
+                          out_f.write(f.read(esize))
+                      cpio_path = f"work/stock_frag_{i:02d}.cpio"
+                      fmt = decompress_to_cpio(frag_path, cpio_path)
+                      files = list_cpio(cpio_path)
+                      has_rec = has_recovery_binary(files)
+                      t_lbl = TYPES.get(etype, str(etype))
+                      print(f"STOCK fragment[{i}]: size={esize}, type={t_lbl}, name='{ename}', fmt={fmt}, dosya={len(files)}, recovery_var={has_rec}")
+                      for line in files:
+                          if any(k in line for k in ("recovery", "fstab", "modules.load")) and line.count("/") <= 3:
+                              print(f"   {line}")
+                      fragments.append({
+                          "idx": i, "size": esize, "type": etype, "name": ename,
+                          "bids": bids, "path": frag_path, "cpio": cpio_path,
+                          "fmt": fmt, "has_rec": has_rec
+                      })
+              else:
+                  frag_path = "work/stock_frag_00.bin"
+                  f.seek(vr_base)
+                  with open(frag_path, "wb") as out_f:
+                      out_f.write(f.read(vr_size))
+                  cpio_path = "work/stock_frag_00.cpio"
+                  fmt = decompress_to_cpio(frag_path, cpio_path)
+                  files = list_cpio(cpio_path)
+                  has_rec = has_recovery_binary(files)
+                  print(f"STOCK tek ramdisk: size={vr_size}, fmt={fmt}, dosya={len(files)}, recovery_var={has_rec}")
+                  fragments.append({
+                      "idx": 0, "size": vr_size, "type": 0, "name": "",
+                      "bids": (0,) * 16, "path": frag_path, "cpio": cpio_path,
+                      "fmt": fmt, "has_rec": has_rec
+                  })
+
+          twrp_frags = sorted(
+              glob.glob("twrp_out/vendor_ramdisk*"),
+              key=lambda x: os.path.getsize(x),
+              reverse=True,
+          )
+          if not twrp_frags:
+              sys.exit("HATA: twrp_out icinde vendor_ramdisk bulunamadi!")
+          twrp_frag = twrp_frags[0]
+          twrp_cpio = "work/twrp.cpio"
+          twrp_fmt = decompress_to_cpio(twrp_frag, twrp_cpio)
+          print(f"TWRP fragment: {twrp_frag} ({os.path.getsize(twrp_frag)} bayt, fmt={twrp_fmt})")
+
+          rec_idx = [fr["idx"] for fr in fragments if fr["type"] == 2]
+          bin_idx = [fr["idx"] for fr in fragments if fr["has_rec"]]
+
+          if rec_idx:
+              target = rec_idx[0]
+              mode = "A"
+              print(f"\n>>> DURUM A: Stok vendor_boot icinde ayri RECOVERY fragmenti var (fragment[{target}]). Stok format ve isimle degistirildi.")
+              new_frag = "work/twrp_repacked.bin"
+              compress_from_cpio(twrp_cpio, new_frag, fragments[target]["fmt"])
+              fragments[target]["path"] = new_frag
+          elif bin_idx:
+              target = bin_idx[0]
+              mode = "B"
+              t_lbl = TYPES.get(fragments[target]["type"], "?")
+              print(f"\n>>> DURUM B: Eski kurtarma fragment[{target}] ({t_lbl}) icinde bulundu. Stok moduller korunarak TWRP birlestirildi.")
+              os.makedirs("work/stock_root", exist_ok=True)
+              os.makedirs("work/merged_root", exist_ok=True)
+              s_name = os.path.basename(fragments[target]["cpio"])
+              t_name = os.path.basename(twrp_cpio)
+              subprocess.run(
+                  ["sudo", "sh", "-c", f"cd work/stock_root && cpio -idm --no-absolute-filenames < ../{s_name}"],
+                  check=True
+              )
+              subprocess.run(
+                  ["sudo", "sh", "-c", f"cd work/merged_root && cpio -idm --no-absolute-filenames < ../{t_name}"],
+                  check=True
+              )
+              for rel in ("lib/modules", "vendor/lib/modules", "first_stage_ramdisk"):
+                  src_dir = os.path.join("work/stock_root", rel)
+                  dst_dir = os.path.join("work/merged_root", rel)
+                  if os.path.isdir(src_dir):
+                      print(f"  Stok klasoru korunuyor: {rel}")
+                      subprocess.run(["sudo", "rm", "-rf", dst_dir], check=True)
+                      subprocess.run(["sudo", "mkdir", "-p", os.path.dirname(dst_dir)], check=True)
+                      subprocess.run(["sudo", "cp", "-a", src_dir, dst_dir], check=True)
+              merged_cpio = "work/merged.cpio"
+              with open(merged_cpio, "wb") as out_f:
+                  subprocess.run(
+                      ["sudo", "sh", "-c", "cd work/merged_root && find . -mindepth 1 -printf '%P\\n' | sort | cpio -o -H newc"],
+                      stdout=out_f, check=True
+                  )
+              new_frag = "work/merged_repacked.bin"
+              compress_from_cpio(merged_cpio, new_frag, fragments[target]["fmt"])
+              fragments[target]["path"] = new_frag
+          else:
+              print("\n>>> DURUM C: Stok vendor_boot.img icinde recovery dosyasi YOK!")
+              print(">>> Eski kurtarma menusu buyuk ihtimalle boot.img (boot_a) icindedir.")
+              print(">>> Lutfen stok boot.img dosyasini GitHub Releases bolumune yukle ve bu logu paylas.")
+              sys.exit(2)
+
+          cmd = [
+              "python3", "mkbootimg/mkbootimg.py",
+              "--header_version", "4",
+              "--base", "0",
+              "--pagesize", str(page_size),
+              "--kernel_offset", hex(k_addr),
+              "--ramdisk_offset", hex(r_addr),
+              "--tags_offset", hex(tags_addr),
+              "--dtb_offset", hex(dtb_addr),
+              f"--vendor_cmdline={cmdline}",
+              "--dtb", "stock_out/dtb",
+          ]
+          if board:
+              cmd.append(f"--board={board}")
+          if bc_size > 0 and os.path.isfile("stock_out/bootconfig"):
+              cmd.extend(["--vendor_bootconfig", "stock_out/bootconfig"])
+
+          if tbl_num > 0:
+              for fr in fragments:
+                  tname = TYPES.get(fr["type"])
+                  if not tname:
+                      sys.exit(f"HATA: Bilinmeyen ramdisk tipi: {fr['type']}")
+                  f_name = fr["name"]
+                  cmd.extend(["--ramdisk_type", tname, f"--ramdisk_name={f_name}"])
+                  for b_i, b_v in enumerate(fr["bids"]):
+                      if b_v != 0:
+                          cmd.extend([f"--board_id{b_i}", hex(b_v)])
+                  cmd.extend(["--vendor_ramdisk_fragment", fr["path"]])
+          else:
+              cmd.extend(["--vendor_ramdisk", fragments[0]["path"]])
+
+          cmd.extend(["--vendor_boot", "out/vendor_boot.img"])
+          print("KOMUT:", " ".join(cmd))
+          subprocess.run(cmd, check=True)
+          sz = os.path.getsize("out/vendor_boot.img")
+          print(f"BASARILI ({mode}): out/vendor_boot.img = {sz} bayt ({sz/1048576:.2f} MB)")
+          if sz > 67108864:
+              sys.exit("HATA: Dosya 64 MB sinirini asti!")
+          EOF
+
+          python3 repack_v2.py
+
+      - name: Upload Repacked TWRP v2
+        uses: actions/upload-artifact@v4
+        with:
+          name: TWRP-X2033-vendor_boot-v2
+          path: out/vendor_boot.img
